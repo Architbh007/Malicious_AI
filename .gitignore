@@ -21,3 +21,4 @@ CLAUDE.md
 # generated datasets (regenerate: PYTHONPATH=src python -m attrib.sim.generate)
 data/sim/
 data/sim_llm/rehearsal/
+results/fused_steps_*.csv

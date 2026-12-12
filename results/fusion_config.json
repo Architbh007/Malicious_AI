@@ -1,0 +1,18 @@
+{
+  "detectors": [
+    "D1_timing",
+    "D4_interaction"
+  ],
+  "weights": {
+    "D1_timing": 0.5024653456135454,
+    "D4_interaction": 0.5038691134202963
+  },
+  "dev_oof_step_accuracy": {
+    "D1_timing": 0.6268490092101591,
+    "D4_interaction": 0.6279018350652222
+  },
+  "best_single": "D4_interaction",
+  "abstain_threshold": 0.514,
+  "target_selective_acc_dev": 0.95,
+  "prior": "uniform over 4 actor types"
+}
