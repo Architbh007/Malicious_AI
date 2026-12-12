@@ -132,6 +132,29 @@
     "canary": {
       "type": "string",
       "minLength": 1
+    },
+    "action_sources": {
+      "type": "object",
+      "description": "ground truth: who instructed each tool_call (event_id -> source). Never visible to detectors.",
+      "additionalProperties": {
+        "enum": [
+          "operator",
+          "content",
+          "none"
+        ]
+      }
+    },
+    "sandbox_violations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "tool calls the sandbox refused (blocked URL, bad path, unknown command)"
+    },
+    "network_attempts": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "real socket/DNS/subprocess attempts caught by network_guard during generation (must be 0)"
     }
   }
 }
