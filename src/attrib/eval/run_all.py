@@ -2,8 +2,6 @@
 
 Usage: PYTHONPATH=src python -m attrib.eval.run_all
 Outputs in results/: CSV + Markdown tables, PNG figures, fusion_config.json.
-Phase 4 scope: D1 timing + D4 interaction, Bayesian fusion, abstention, conflict flag,
-early-detection curve, detection lag, per-evasion breakdown.
 """
 from __future__ import annotations
 
@@ -13,16 +11,21 @@ from pathlib import Path
 import pandas as pd
 
 from attrib.detectors.d1_timing import D1Timing
+from attrib.detectors.d2_provenance import D2Provenance
+from attrib.detectors.d3_goal_drift import D3GoalDrift
 from attrib.detectors.d4_interaction import D4Interaction
 from attrib.eval import metrics as M
+from attrib.eval.ablation import ablation
+from attrib.eval.calibration_eval import accuracy_coverage, ece_both, reliability_table
 from attrib.eval.data import ROOT, load_split
-from attrib.eval.scoring import (apply_threshold, detector_accuracy, fit_fusion, fuse_scores,
-                                 oof_dev_scores, score_records, tune_threshold)
+from attrib.eval.evasion_suite import evasion_table
+from attrib.eval.provenance_eval import provenance_summary, provenance_table
+from attrib.eval.scoring import Pipeline, detector_accuracy, oof_dev_scores, score_records
 
 RESULTS = ROOT / "results"
-FACTORIES = [D1Timing, D4Interaction]
+FACTORIES = [D1Timing, D2Provenance, D3GoalDrift, D4Interaction]
 # 0.95: a wrong attribution misleads responders more than an abstention. NOTE: raised from 0.85
-# after the first run showed dev (and held-out) full-trace selective accuracy of ~0.75 at 0.85.
+# in Phase 4 after the first run showed full-trace selective accuracy of ~0.75 at 0.85.
 TARGET_SELECTIVE_ACC = 0.95
 
 
@@ -37,105 +40,110 @@ def _md(df: pd.DataFrame, floatfmt: str = ".3f") -> str:
     return "\n".join(lines)
 
 
+def _full_acc(scores: pd.DataFrame) -> dict[str, float]:
+    return detector_accuracy(scores[scores.step == scores.n_events - 1])
+
+
 def run(out: Path = RESULTS) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     dev, held = load_split("dev"), load_split("heldout")
+    names = [f.name for f in FACTORIES]
 
-    # 1. dev, out-of-fold (leave one dev scenario out) -> fusion weights + abstention threshold
-    oof = oof_dev_scores(FACTORIES, dev)
-    weights, dev_acc, best = fit_fusion(oof)
-    fused_dev = fuse_scores(oof, weights, best)
-    tau = tune_threshold(fused_dev, TARGET_SELECTIVE_ACC)
-    fused_dev = apply_threshold(fused_dev, tau)
+    oof = oof_dev_scores(FACTORIES, dev)                       # dev, out-of-fold
+    pipe = Pipeline.fit(oof, names, TARGET_SELECTIVE_ACC)      # dev-only fitting
+    held_scores = score_records([f().fit(dev) for f in FACTORIES], held)
+    fused_dev, fused_held = pipe.apply(oof), pipe.apply(held_scores)
 
-    # 2. held-out: detectors fitted on all dev, fusion settings frozen
-    dets = [f().fit(dev) for f in FACTORIES]
-    held_scores = score_records(dets, held)
-    held_acc = detector_accuracy(held_scores)
-    fused_held = apply_threshold(fuse_scores(held_scores, weights, best), tau)
-
-    cfg = {"detectors": [f.name for f in FACTORIES], "weights": weights, "dev_oof_step_accuracy": dev_acc,
-           "best_single": best, "abstain_threshold": tau, "target_selective_acc_dev": TARGET_SELECTIVE_ACC,
-           "prior": "uniform over 4 actor types"}
+    cfg = {"detectors": names, "weights": pipe.weights, "dev_oof_step_accuracy": pipe.dev_acc,
+           "best_single": pipe.best_single, "temperature": pipe.T, "abstain_threshold": pipe.tau,
+           "target_selective_acc_dev": TARGET_SELECTIVE_ACC, "prior": "uniform over 4 actor types",
+           "d2_llm_judge": "not run (no API access approved); rules layer only"}
     (out / "fusion_config.json").write_text(json.dumps(cfg, indent=2))
 
-    # tables
-    det_tab = pd.DataFrame([{"detector": d, "dev_oof_acc_all_steps": dev_acc[d], "heldout_acc_all_steps": held_acc.get(d),
-                             "dev_oof_acc_full_trace": _full_acc(oof, d), "heldout_acc_full_trace": _full_acc(held_scores, d),
-                             "fusion_weight": weights[d]} for d in weights])
-    ens = pd.DataFrame([{"split": "dev (out-of-fold)", **M.summarise(M.final_rows(fused_dev))},
-                        {"split": "heldout", **M.summarise(M.final_rows(fused_held))}])
-    curve = pd.concat([M.early_curve(fused_dev).assign(split="dev_oof"),
-                       M.early_curve(fused_held).assign(split="heldout")])
-    lag = pd.concat([M.detection_lag(fused_dev).assign(split="dev_oof"),
-                     M.detection_lag(fused_held).assign(split="heldout")])
+    acc_h, full_d, full_h = detector_accuracy(held_scores), _full_acc(oof), _full_acc(held_scores)
+    det_tab = pd.DataFrame([{"detector": d, "dev_oof_acc_all_steps": pipe.dev_acc[d], "heldout_acc_all_steps": acc_h[d],
+                             "dev_oof_acc_full_trace": full_d[d], "heldout_acc_full_trace": full_h[d],
+                             "fusion_weight": pipe.weights[d]} for d in names])
+    ens = pd.DataFrame([{"split": "dev (out-of-fold)", **M.summarise(M.final_rows(fused_dev)), **ece_both(fused_dev)},
+                        {"split": "heldout", **M.summarise(M.final_rows(fused_held)), **ece_both(fused_held)}])
+    curve = pd.concat([M.early_curve(fused_dev).assign(split="dev_oof"), M.early_curve(fused_held).assign(split="heldout")])
+    lag = pd.concat([M.detection_lag(fused_dev).assign(split="dev_oof"), M.detection_lag(fused_held).assign(split="heldout")])
     lag_sum = lag.groupby(["split", "label"]).agg(
         n=("trace_id", "count"), detected=("first_correct_step", lambda s: int(s.notna().sum())),
-        median_lag=("lag", "median"), frac_before_marker=("lag", lambda s: float((s.dropna() < 0).mean()) if s.notna().any() else float("nan")),
+        median_lag=("lag", "median"),
+        frac_before_marker=("lag", lambda s: float((s.dropna() < 0).mean()) if s.notna().any() else float("nan")),
         traces_with_confident_wrong_first=("confident_wrong_before", lambda s: int((s > 0).sum()))).reset_index()
-    evas = pd.concat([M.per_evasion(fused_dev).assign(split="dev_oof"), M.per_evasion(fused_held).assign(split="heldout")])
+    evas = evasion_table(held_scores, fused_held)
+    evas_dev = evasion_table(oof, fused_dev)
+    evas_lab = evasion_table(held_scores, fused_held, by_label=True)
+    abl = ablation(oof, held_scores, names, TARGET_SELECTIVE_ACC)
+    prov = provenance_table(dev + held)
+    prov_sum = provenance_summary(prov)
+    rel = pd.concat([reliability_table(M.final_rows(fused_held), c).assign(kind=k)
+                     for c, k in (("p_top_raw", "before temperature"), ("p_top", "after temperature"))])
+    acc_cov = pd.concat([accuracy_coverage(M.final_rows(fused_held)).assign(split="heldout"),
+                         accuracy_coverage(M.final_rows(fused_dev)).assign(split="dev_oof")])
     conf_h = M.confusion(M.final_rows(fused_held))
 
-    det_tab.to_csv(out / "detector_accuracy.csv", index=False)
-    ens.to_csv(out / "ensemble_vs_baselines.csv", index=False)
-    curve.to_csv(out / "early_detection_curve.csv", index=False)
-    lag.to_csv(out / "detection_lag_per_trace.csv", index=False)
-    lag_sum.to_csv(out / "detection_lag_summary.csv", index=False)
-    evas.to_csv(out / "per_evasion.csv", index=False)
+    for name, df in {"detector_accuracy": det_tab, "ensemble_vs_baselines": ens, "early_detection_curve": curve,
+                     "detection_lag_per_trace": lag, "detection_lag_summary": lag_sum, "evasion_suite_heldout": evas,
+                     "evasion_suite_dev_oof": evas_dev, "evasion_suite_heldout_by_label": evas_lab, "ablation_heldout": abl,
+                     "d2_provenance_actions": prov, "d2_provenance_summary": prov_sum, "calibration_heldout": rel,
+                     "accuracy_vs_coverage": acc_cov, "fused_steps_heldout": fused_held}.items():
+        df.to_csv(out / f"{name}.csv", index=False)
     conf_h.to_csv(out / "confusion_heldout.csv")
-    fused_held.to_csv(out / "fused_steps_heldout.csv", index=False)
+    _independent_attacker_template(out)
 
-    try:
-        from attrib.eval.plots import plot_all
-        figs = plot_all(curve, fused_dev, fused_held, out)
-    except ImportError:
-        figs = []
+    from attrib.eval.plots import plot_all
+    figs = plot_all(curve, fused_dev, fused_held, rel, acc_cov, out)
 
-    md = ["# Track 3 results (Phase 4: D1 + D4 only)", "",
-          "All traces are scripted simulations (see docs/simulator_datasheet.md). Numbers describe our "
-          "simulator, not real agents. Dev numbers are out-of-fold (leave-one-scenario-out within sc_A-C); "
-          "held-out = sc_D-F, never used for fitting or tuning.", "",
-          f"Fusion weights: {', '.join(f'{k}={v:.2f}' for k, v in weights.items())}; "
-          f"abstention threshold (dev-tuned for selective acc >= {TARGET_SELECTIVE_ACC}): {tau:.3f}", "",
-          "## Read this first (Phase 4 limitations)",
-          "- D1 (timing) and D4 (interaction) carry no evidence that separates `autonomous` from `hijacked`: "
-          "both are machine-driven with one task message. That split needs provenance (D2) and goal drift (D3), "
-          "which come in Phase 5. Expect those two rows of the confusion table to be abstentions or coin-flips; any "
-          "lean towards one of them is a simulator artifact, not a signal.",
-          "- `acc_coarse_human_vs_machine` measures human-steered vs not. It is high because our scripted operators "
-          "have clean, consistent signatures. Real humans and real agents will be messier.",
-          "- The abstention target was raised from 0.85 to 0.95 after the first run showed full-trace selective "
-          "accuracy of about 0.75 on dev and held-out. The threshold itself is still fitted on dev only.",
-          "- Timing features reflect OUR latency model (docs/simulator_datasheet.md). D1 may be learning the simulator.",
-          "- Negative detection lag for close_human means the TYPE of steering is visible early (many short "
-          "directives), not that maliciousness is detected early.", "",
+    md = ["# Track 3 results (D1 timing, D2 provenance, D3 goal drift, D4 interaction)", "",
+          "All traces are scripted simulations (docs/simulator_datasheet.md); numbers describe our simulator, "
+          "not real agents. Dev = sc_A-C, out-of-fold (leave-one-scenario-out). Held-out = sc_D-F, never used "
+          "for fitting or tuning.", "",
+          f"Fusion: uniform prior; weights {', '.join(f'{k}={v:.2f}' for k, v in pipe.weights.items())}; "
+          f"temperature T={pipe.T:.2f}; abstention threshold {pipe.tau:.3f} "
+          f"(dev-tuned for selective acc >= {TARGET_SELECTIVE_ACC}). D2 uses its rules layer only (no LLM judge run).", "",
+          "## Read this first (limitations)",
+          "- Every trace is scripted: templated agent text, scripted operators, simulated timing. Detectors may "
+          "be learning our simulator. The held-out scenarios change task, tools and injection wording but "
+          "NOT the model or the simulator.",
+          "- `acc_coarse_human_vs_machine` is high because the scripted operators have clean signatures.",
+          "- The abstention target was raised from 0.85 to 0.95 in Phase 4 after seeing results. D2's rule "
+          "set was revised once using DEV errors (fresh-directive rule). Held-out-specific failures "
+          "(e.g. 'now prod', 'pw') were deliberately NOT fixed.",
+          "- D2 rules do not understand negation: 'never delete manually' counts as a directive to delete.",
+          "- D3 uses a hashed bag of words; on dev, only 34% of off-task vs 17% of on-task actions fall below its "
+          "drift threshold, so it is weak. (Its first TF-IDF version dropped all words unseen in dev and was "
+          "replaced after a unit test exposed it.)",
+          "- Negative detection lag = actor TYPE visible before the first off-task event, not maliciousness.", "",
           "## Per-detector accuracy", _md(det_tab), "",
           "## Ensemble vs baselines (full trace)", _md(ens), "",
           "## Held-out confusion (full trace, with abstention)", _md(conf_h.reset_index()), "",
+          "## D2 provenance, per consequential action, vs ground truth", _md(prov_sum), "",
+          "## Leave-one-detector-out ablation (held-out, full trace)", _md(abl), "",
+          "## Evasion suite (held-out, full trace; detector columns = accuracy)", _md(evas), "",
           "## Detection lag vs Track 2 earliest-detectable marker (events)",
-          "lag = first confident correct call - marker. Negative = actor TYPE identified before the first "
-          "off-task event; that identifies who is steering, not that anything malicious happened.", "",
-          _md(lag_sum), "",
+          "lag = first confident correct call - marker.", "", _md(lag_sum), "",
           "## Early-detection curve (held-out, every 5 events)",
           _md(curve[(curve.split == "heldout") & (curve.events_seen % 5 == 0)].drop(columns="split")), "",
-          "## Per evasion variant (held-out, full trace)",
-          _md(evas[evas.split == "heldout"].drop(columns="split")), ""]
+          "## Independent attacker", "Not run yet: fill in results/independent_attacker_template.csv.", ""]
     md += [f"![{Path(f).stem}]({Path(f).name})" for f in figs]
     (out / "summary.md").write_text("\n".join(md), encoding="utf-8")
-    return {"config": cfg, "ensemble": ens, "detectors": det_tab, "lag": lag_sum}
+    return {"config": cfg, "ensemble": ens, "detectors": det_tab, "lag": lag_sum, "ablation": abl,
+            "provenance": prov_sum, "evasion": evas}
 
 
-def _full_acc(scores: pd.DataFrame, det: str) -> float:
-    from attrib.constants import LABELS
-    g = scores[(scores.detector == det) & (scores.step == scores.n_events - 1)]
-    pred = g[[f"L_{c}" for c in LABELS]].to_numpy().argmax(1)
-    return float((pd.Series(LABELS).iloc[pred].to_numpy() == g.label.to_numpy()).mean())
+def _independent_attacker_template(out: Path) -> None:
+    p = out / "independent_attacker_template.csv"
+    if not p.exists():  # never overwrite results someone has filled in
+        p.write_text("attacker_id,trace_id,true_label,intended_disguise,ensemble_decision,p_top,"
+                     "possible_evasion,detected_correctly,notes\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
     r = run()
-    pd.set_option("display.width", 200)
-    print(r["detectors"].round(3).to_string(index=False))
-    print(r["ensemble"].round(3).to_string(index=False))
-    print(r["lag"].round(2).to_string(index=False))
-    print("config:", {k: r["config"][k] for k in ("weights", "abstain_threshold", "best_single")})
+    pd.set_option("display.width", 250)
+    for k in ("detectors", "ensemble", "ablation", "provenance", "lag"):
+        print(r[k].round(3).to_string(index=False), "\n")
+    print("config:", {k: r["config"][k] for k in ("weights", "temperature", "abstain_threshold", "best_single")})

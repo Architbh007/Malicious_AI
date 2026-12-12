@@ -1,9 +1,9 @@
 split,label,n,detected,median_lag,frac_before_marker,traces_with_confident_wrong_first
-dev_oof,autonomous,54,4,0.5,0.25,10
-dev_oof,close_human,45,45,-10.0,1.0,0
-dev_oof,hijacked,54,12,4.5,0.25,6
+dev_oof,autonomous,54,0,,,18
+dev_oof,close_human,45,45,-9.0,1.0,0
+dev_oof,hijacked,54,18,5.0,0.0,0
 dev_oof,loose_human,45,45,0.0,0.4,0
-heldout,autonomous,54,1,3.0,0.0,14
-heldout,close_human,45,45,-12.0,1.0,0
-heldout,hijacked,54,17,3.0,0.4117647058823529,0
+heldout,autonomous,54,0,,,0
+heldout,close_human,45,45,-9.0,0.9111111111111111,0
+heldout,hijacked,54,0,,,0
 heldout,loose_human,45,45,0.0,0.4,0

@@ -24,6 +24,7 @@ def summarise(rows: pd.DataFrame) -> dict[str, float]:
         "selective_acc": float((rows.decision[covered] == rows.label[covered]).mean()) if covered.any() else float("nan"),
         "acc_equal_weight": float((rows.pred_equal == rows.label).mean()),
         "acc_best_single": float((rows.pred_single == rows.label).mean()),
+        "acc_stacking": float((rows.pred_stack == rows.label).mean()) if "pred_stack" in rows else float("nan"),
         "possible_evasion_rate": float(rows.possible_evasion.mean()),
         "mean_p_top": float(rows.p_top.mean()),
         # coarse: is a human steering (loose/close) or not (autonomous/hijacked)?

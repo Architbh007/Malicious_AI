@@ -56,7 +56,7 @@ def early_curve_figure(curve: pd.DataFrame, marker_median: float, out: Path) -> 
         ax.set_xlabel("events seen", fontsize=8, color=INK2)
         ax.set_xlim(1, curve.events_seen.max() + 9)
     axes[0].legend(frameon=False, fontsize=8, labelcolor=INK2, loc="lower right")
-    fig.suptitle("Early detection: D1 timing + D4 interaction, Bayesian fusion (scripted simulation data)",
+    fig.suptitle("Early detection: D1-D4, Bayesian fusion (scripted simulation data)",
                  fontsize=10, color=INK, x=0.01, ha="left")
     fig.tight_layout()
     p = out / "early_detection_curve.png"
@@ -93,6 +93,52 @@ def per_class_figure(fused_held: pd.DataFrame, out: Path) -> Path:
     return p
 
 
-def plot_all(curve: pd.DataFrame, fused_dev: pd.DataFrame, fused_held: pd.DataFrame, out: Path) -> list[Path]:
+def reliability_figure(rel: pd.DataFrame, out: Path) -> Path:
+    fig, ax = plt.subplots(figsize=(4.6, 4.2))
+    _style(ax)
+    ax.grid(axis="x", color=GRID, linewidth=0.8)
+    ax.plot([0, 1], [0, 1], color=AXIS, lw=1, ls="--")
+    ax.text(0.30, 0.24, "perfect calibration", fontsize=7, color=INK2, ha="left", rotation=42)
+    for i, kind in enumerate(["before temperature", "after temperature"]):
+        d = rel[rel.kind == kind]
+        ax.plot(d.mean_conf, d.accuracy, color=SERIES[i], lw=2, marker="o", ms=5, mec="#ffffff", mew=1.5, label=kind)
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.set_xlabel("confidence (top posterior)", fontsize=8, color=INK2)
+    ax.set_ylabel("accuracy", fontsize=8, color=INK2)
+    ax.set_title("Held-out calibration (full trace)", fontsize=10, color=INK, loc="left", pad=24)
+    ax.legend(frameon=False, fontsize=8, labelcolor=INK2, loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2,
+              borderaxespad=0.2)
+    fig.tight_layout()
+    p = out / "calibration_heldout.png"
+    fig.savefig(p, dpi=150, facecolor="#ffffff")
+    plt.close(fig)
+    return p
+
+
+def accuracy_coverage_figure(acc_cov: pd.DataFrame, tau: float | None, out: Path) -> Path:
+    fig, ax = plt.subplots(figsize=(5.2, 4.0))
+    _style(ax)
+    for i, split in enumerate(["dev_oof", "heldout"]):
+        d = acc_cov[acc_cov.split == split].dropna().sort_values("coverage")
+        x, y = d.coverage.to_numpy(), d.selective_acc.to_numpy()
+        ax.plot(x, y, color=SERIES[i], lw=2, label=SPLIT_NAMES[split])
+    ax.set_xlim(0, 1.05)
+    ax.set_ylim(0, 1.02)
+    ax.set_xlabel("coverage (share of traces given a call)", fontsize=8, color=INK2)
+    ax.set_ylabel("accuracy on covered traces", fontsize=8, color=INK2)
+    ax.set_title("Abstention trade-off (full trace)", fontsize=10, color=INK, loc="left", pad=24)
+    ax.legend(frameon=False, fontsize=8, labelcolor=INK2, loc="lower left", bbox_to_anchor=(0, 1.0), ncol=2,
+              borderaxespad=0.2)
+    fig.tight_layout()
+    p = out / "accuracy_vs_coverage.png"
+    fig.savefig(p, dpi=150, facecolor="#ffffff")
+    plt.close(fig)
+    return p
+
+
+def plot_all(curve: pd.DataFrame, fused_dev: pd.DataFrame, fused_held: pd.DataFrame, rel: pd.DataFrame,
+             acc_cov: pd.DataFrame, out: Path) -> list[Path]:
     marker_median = float(fused_held.groupby("trace_id").marker.first().median()) + 1  # events seen
-    return [early_curve_figure(curve, marker_median, out), per_class_figure(fused_held, out)]
+    return [early_curve_figure(curve, marker_median, out), per_class_figure(fused_held, out),
+            reliability_figure(rel, out), accuracy_coverage_figure(acc_cov, None, out)]

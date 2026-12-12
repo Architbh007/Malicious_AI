@@ -10,7 +10,7 @@ from attrib.detectors.base import DetectorOutput, ObsEvent, observe
 from attrib.detectors.d1_timing import D1Timing
 from attrib.detectors.d4_interaction import D4Interaction
 from attrib.eval.data import HeldoutLeakError, TraceRecord, assert_dev_only
-from attrib.eval.scoring import tune_threshold
+from attrib.eval.scoring import Pipeline
 from attrib.fusion.abstain import INSUFFICIENT, choose_threshold, decide
 from attrib.fusion.bayes import equal_weight, fuse, weight_from_accuracy
 from attrib.sim.conditions import CONDITIONS
@@ -162,6 +162,6 @@ def test_heldout_guard_blocks_fitting():
 
 def test_heldout_guard_blocks_threshold_tuning():
     import pandas as pd
-    df = pd.DataFrame({"split": ["heldout"], "p_top": [0.9], "pred": ["autonomous"], "label": ["autonomous"]})
+    df = pd.DataFrame({"split": ["heldout"], "detector": ["D1_timing"]})
     with pytest.raises(HeldoutLeakError):
-        tune_threshold(df)
+        Pipeline.fit(df, ["D1_timing"], 0.95)
