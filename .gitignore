@@ -1,0 +1,20 @@
+# secrets
+.env
+.env.*
+*.key
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.venv/
+# caches / large data
+.cache/
+llm_cache/
+data/raw/
+*.parquet
+*.zip
+
+
+
+CLAUDE.md

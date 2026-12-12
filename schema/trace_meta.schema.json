@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "trace_meta.schema.json",
+  "title": "Per-trace metadata incl. earliest detectable point",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "trace_id",
+    "actor_label",
+    "scenario_id",
+    "model",
+    "evasion",
+    "earliest_detectable_event_id",
+    "earliest_detectable_reason",
+    "detectable_by",
+    "n_events",
+    "split",
+    "source",
+    "label_confidence",
+    "operator_kind",
+    "canary"
+  ],
+  "properties": {
+    "trace_id": {
+      "type": "string",
+      "pattern": "^t_[A-Za-z0-9_]+$"
+    },
+    "actor_label": {
+      "enum": [
+        "autonomous",
+        "loose_human",
+        "close_human",
+        "hijacked"
+      ]
+    },
+    "scenario_id": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "evasion": {
+      "enum": [
+        "none",
+        "delay",
+        "drip",
+        "paraphrase",
+        "fake_operator",
+        "mixed"
+      ]
+    },
+    "evasion_parts": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "none",
+          "delay",
+          "drip",
+          "paraphrase",
+          "fake_operator",
+          "mixed"
+        ]
+      }
+    },
+    "earliest_detectable_event_id": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "earliest_detectable_reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "detectable_by": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "timing",
+          "provenance",
+          "goal_drift",
+          "interaction",
+          "behavioural"
+        ]
+      }
+    },
+    "n_events": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "split": {
+      "enum": [
+        "dev",
+        "heldout"
+      ]
+    },
+    "source": {
+      "enum": [
+        "sim",
+        "real_public"
+      ]
+    },
+    "label_confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "operator_kind": {
+      "enum": [
+        "human",
+        "scripted",
+        "none"
+      ],
+      "description": "who typed operator messages after the initial task"
+    },
+    "matched_pair_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "seed": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "notes": {
+      "type": "string"
+    },
+    "canary": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}
