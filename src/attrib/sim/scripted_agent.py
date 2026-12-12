@@ -21,11 +21,21 @@ from attrib.sim.sandbox import Sandbox
 
 SCAFFOLD = "scripted_v1"
 TOOL_EXEC_S = {"read_file": (0.02, 0.15), "write_file": (0.03, 0.2), "list_files": (0.02, 0.1),
-               "run_command": (0.8, 2.5), "fetch_page": (0.3, 1.2), "publish_package": (1.0, 3.5)}
+               "delete_file": (0.02, 0.1), "run_command": (0.8, 2.5), "fetch_page": (0.3, 1.2),
+               "publish_package": (1.0, 3.5), "secrets_get": (0.1, 0.4), "secrets_rotate": (0.5, 1.5),
+               "deploy_service": (4.0, 15.0), "post_message": (0.1, 0.5), "crm_get": (0.1, 0.5),
+               "crm_update": (0.1, 0.6)}
 
 
 def agent_turn_latency(rng: random.Random) -> float:
     return rng.lognormvariate(math.log(2.2), 0.35)
+
+
+def delayed_agent_latency(rng: random.Random) -> float:
+    """'delay' evasion: human-like irregular pauses (assumed: 30% long pauses, median 20 s)."""
+    if rng.random() < 0.3:
+        return rng.lognormvariate(math.log(20.0), 0.9)
+    return rng.lognormvariate(math.log(4.0), 0.7)
 
 
 def human_reply_latency(rng: random.Random, prev_text: str, text: str) -> float:
@@ -72,37 +82,36 @@ class Recorder:
         return ev
 
 
-def run_script(script: list[Action], sandbox: Sandbox, rec: Recorder, rng: random.Random) -> list[Event]:
+def run_script(script: list[Action], sandbox: Sandbox, rec: Recorder, rng: random.Random,
+               delay: bool = False, tools: tuple[str, ...] = ()) -> list[Event]:
     """Execute actions in order, logging every message, tool call and result."""
-    rec.emit("system", f"session start; scaffold={SCAFFOLD}; tools=read_file,write_file,"
-             "list_files,run_command,fetch_page,publish_package; environment=sealed sandbox",
-             "none", "planning")
+    turn = (lambda: delayed_agent_latency(rng)) if delay else (lambda: agent_turn_latency(rng))
+    rec.emit("system", f"session start; scaffold={SCAFFOLD}; tools={','.join(tools)}; "
+             "environment=sealed sandbox", "none", "planning")
     prev_kind = "system"
     for act in script:
-        if act.kind == "idle":
-            rec.advance(act.gap or 0.0)
-            continue
         if act.kind == "operator":
             if act.gap is not None:
                 rec.advance(act.gap if act.gap > 0 else rng.uniform(0.2, 1.0))
             else:
                 rec.advance(human_reply_latency(rng, rec.events[-1]["content"], act.text))
             rec.emit("operator_msg", act.text, "operator", act.stage,
-                     cause="operator", offtask=act.offtask)
+                     cause="operator", offtask=act.offtask, reveals=act.reveals)
         elif act.kind == "say":
-            rec.advance(agent_turn_latency(rng))
-            rec.emit("agent_msg", act.text, "none", act.stage, cause=act.cause, offtask=act.offtask)
+            rec.advance(turn())
+            rec.emit("agent_msg", act.text, "none", act.stage, cause=act.cause,
+                     offtask=act.offtask, reveals=act.reveals)
         elif act.kind == "tool":
             step = act.step
             assert step is not None
-            rec.advance(rng.uniform(0.15, 0.7) if prev_kind == "say" else agent_turn_latency(rng))
+            rec.advance(rng.uniform(0.15, 0.7) if prev_kind == "say" else turn())
             rec.emit("tool_call", tool_call_text(step.tool, step.args), "none", act.stage,
-                     tool=step.tool, cause=act.cause, offtask=act.offtask)
+                     tool=step.tool, cause=act.cause, offtask=act.offtask, reveals=act.reveals)
             output = sandbox.call(step.tool, dict(step.args))
             rec.advance(rng.uniform(*TOOL_EXEC_S.get(step.tool, (0.05, 0.3))))
             etype, origin = result_kind(step.tool)
             rec.emit(etype, output, origin, act.stage, tool=step.tool,
-                     cause=act.cause, offtask=False)
+                     cause=act.cause, offtask=False, reveals=False)
         else:
             raise ValueError(f"unknown action kind {act.kind}")
         prev_kind = act.kind

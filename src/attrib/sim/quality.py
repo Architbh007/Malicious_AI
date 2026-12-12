@@ -46,7 +46,7 @@ def check(root: Path) -> tuple[list[str], list[str]]:
             if meta.get("sandbox_violations"):
                 fails.append(f"[{split}] {tid}: sandbox refused {meta['sandbox_violations']}")
             scen_by_split[split].add(meta["scenario_id"])
-            counts[(split, meta["actor_label"], meta["evasion"])] += 1
+            counts[(split, meta["actor_label"], "+".join(meta.get("evasion_parts") or []) or "none")] += 1
             if meta["earliest_detectable_event_id"] is None:
                 n_null += 1
             else:
@@ -62,7 +62,7 @@ def check(root: Path) -> tuple[list[str], list[str]]:
     lines.append(f"traces: {total}  (dev {len(ids_by_split['dev'])}, heldout {len(ids_by_split['heldout'])})")
     lines.append(f"scenarios: dev={sorted(scen_by_split['dev'])} heldout={sorted(scen_by_split['heldout'])}")
     for (split, label, ev), n in sorted(counts.items()):
-        lines.append(f"  {split:8s} {label:12s} evasion={ev:14s} n={n}")
+        lines.append(f"  {split:8s} {label:12s} parts={ev:40s} n={n}")
     lines.append(f"earliest-detectable marked: {n_marked}, explicit null: {n_null}")
     checks = ["schema valid", "event ids contiguous", "timestamps non-decreasing",
               "label identical within trace", "every trace has trace_meta",
