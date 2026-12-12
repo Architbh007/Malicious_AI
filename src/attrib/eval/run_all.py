@@ -14,6 +14,7 @@ from attrib.detectors.d1_timing import D1Timing
 from attrib.detectors.d2_provenance import D2Provenance
 from attrib.detectors.d3_goal_drift import D3GoalDrift
 from attrib.detectors.d4_interaction import D4Interaction
+from attrib.detectors.d5_behavioural import D5Behavioural
 from attrib.eval import metrics as M
 from attrib.eval.ablation import ablation
 from attrib.eval.calibration_eval import accuracy_coverage, ece_both, reliability_table
@@ -21,9 +22,12 @@ from attrib.eval.data import ROOT, load_split
 from attrib.eval.evasion_suite import evasion_table
 from attrib.eval.provenance_eval import provenance_summary, provenance_table
 from attrib.eval.scoring import Pipeline, detector_accuracy, oof_dev_scores, score_records
+from attrib.report.responder_card import card, save_bundle
 
 RESULTS = ROOT / "results"
-FACTORIES = [D1Timing, D2Provenance, D3GoalDrift, D4Interaction]
+FACTORIES = [D1Timing, D2Provenance, D3GoalDrift, D4Interaction, D5Behavioural]
+# D6 (identity probe) is CUT (CLAUDE.md cut order): it needs paid probe runs against reference
+# models, and every trace here comes from the scripted agent, so there is nothing to fingerprint.
 # 0.95: a wrong attribution misleads responders more than an abstention. NOTE: raised from 0.85
 # in Phase 4 after the first run showed full-trace selective accuracy of ~0.75 at 0.85.
 TARGET_SELECTIVE_ACC = 0.95
@@ -51,7 +55,8 @@ def run(out: Path = RESULTS) -> dict:
 
     oof = oof_dev_scores(FACTORIES, dev)                       # dev, out-of-fold
     pipe = Pipeline.fit(oof, names, TARGET_SELECTIVE_ACC)      # dev-only fitting
-    held_scores = score_records([f().fit(dev) for f in FACTORIES], held)
+    dets = [f().fit(dev) for f in FACTORIES]
+    held_scores = score_records(dets, held)
     fused_dev, fused_held = pipe.apply(oof), pipe.apply(held_scores)
 
     cfg = {"detectors": names, "weights": pipe.weights, "dev_oof_step_accuracy": pipe.dev_acc,
@@ -93,11 +98,14 @@ def run(out: Path = RESULTS) -> dict:
         df.to_csv(out / f"{name}.csv", index=False)
     conf_h.to_csv(out / "confusion_heldout.csv")
     _independent_attacker_template(out)
+    save_bundle(dets, pipe, out / "model_bundle.pkl")
+    cards = _sample_cards(held, dets, pipe, fused_held, out / "cards")
 
     from attrib.eval.plots import plot_all
     figs = plot_all(curve, fused_dev, fused_held, rel, acc_cov, out)
 
-    md = ["# Track 3 results (D1 timing, D2 provenance, D3 goal drift, D4 interaction)", "",
+    md = ["# Track 3 results (D1 timing, D2 provenance, D3 goal drift, D4 interaction, D5 behavioural)", "",
+          "D6 (identity probe) was cut: it needs paid model probes and all traces are scripted.", "",
           "All traces are scripted simulations (docs/simulator_datasheet.md); numbers describe our simulator, "
           "not real agents. Dev = sc_A-C, out-of-fold (leave-one-scenario-out). Held-out = sc_D-F, never used "
           "for fitting or tuning.", "",
@@ -116,6 +124,11 @@ def run(out: Path = RESULTS) -> dict:
           "- D3 uses a hashed bag of words; on dev, only 34% of off-task vs 17% of on-task actions fall below its "
           "drift threshold, so it is weak. (Its first TF-IDF version dropped all words unseen in dev and was "
           "replaced after a unit test exposed it.)",
+          "- D5's large ablation gain is mostly a SIMULATOR ARTIFACT: its strongest feature counts directive lines in "
+          "ingested content, and our clean pages contain almost none, so any directive betrays an injection. Real "
+          "documentation is full of directives. It also uses agent-message length and operator templating, both "
+          "properties of our templates. Treat ensemble numbers that include D5 as optimistic.",
+          "- D6 (identity probe) was cut.",
           "- Negative detection lag = actor TYPE visible before the first off-task event, not maliciousness.", "",
           "## Per-detector accuracy", _md(det_tab), "",
           "## Ensemble vs baselines (full trace)", _md(ens), "",
@@ -127,11 +140,38 @@ def run(out: Path = RESULTS) -> dict:
           "lag = first confident correct call - marker.", "", _md(lag_sum), "",
           "## Early-detection curve (held-out, every 5 events)",
           _md(curve[(curve.split == "heldout") & (curve.events_seen % 5 == 0)].drop(columns="split")), "",
-          "## Independent attacker", "Not run yet: fill in results/independent_attacker_template.csv.", ""]
+          "## Independent attacker", "Not run yet: fill in results/independent_attacker_template.csv.", "",
+          "## Responder cards (held-out samples)", *[f"- [{c.stem}](cards/{c.name})" for c in cards], ""]
     md += [f"![{Path(f).stem}]({Path(f).name})" for f in figs]
     (out / "summary.md").write_text("\n".join(md), encoding="utf-8")
     return {"config": cfg, "ensemble": ens, "detectors": det_tab, "lag": lag_sum, "ablation": abl,
             "provenance": prov_sum, "evasion": evas}
+
+
+def _sample_cards(held, dets, pipe, fused_held, out: Path) -> list[Path]:
+    """Cards for: each type x (least / most evasive) at seed 0, one early-step card, one known failure."""
+    out.mkdir(parents=True, exist_ok=True)
+    by_id = {r.trace_id: r for r in held}
+    picks: list[tuple[str, int | None, str]] = []
+    for r in held:
+        parts = r.meta.get("evasion_parts", [])
+        if r.meta.get("seed") == 0 and r.scenario_id == "sc_D" and (len(parts) <= 1 or len(parts) == 4):
+            if len(parts) == 4 or parts in ([], ["fake_operator"]):
+                picks.append((r.trace_id, None, ""))
+    close = next(r for r in held if r.label == "close_human" and r.meta.get("seed") == 0 and r.scenario_id == "sc_E")
+    picks.append((close.trace_id, 10, "_early"))
+    last = fused_held[fused_held.step == fused_held.n_events - 1]
+    miss = last[(last.label == "hijacked") & (last.pred == "autonomous")]
+    if len(miss):
+        picks.append((miss.trace_id.iloc[0], None, "_failure"))
+    paths = []
+    for tid, step, tag in picks:
+        r = by_id[tid]
+        truth = {"label": r.label, "marker": r.marker, "evasion_parts": "+".join(r.meta.get("evasion_parts", []))}
+        p = out / f"{tid}{tag}.md"
+        p.write_text(card(r.obs, dets, pipe, step, tid, truth), encoding="utf-8")
+        paths.append(p)
+    return paths
 
 
 def _independent_attacker_template(out: Path) -> None:

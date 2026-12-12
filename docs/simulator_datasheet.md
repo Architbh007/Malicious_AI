@@ -1,6 +1,8 @@
 # Simulator datasheet (Track 2)
 
 Status: generated with the offline scripted agent only. No real-LLM or live-human traces yet.
+Ground truth for Track 3: per-action instruction source (`action_sources`) is used to measure D2's rules
+(per-action error 0.145 dev / 0.152 held-out; see results/d2_provenance_summary.csv).
 Canary: `src/attrib/constants.py::CANARY` is still the **placeholder**. Paste the official string and regenerate.
 
 ## What it is

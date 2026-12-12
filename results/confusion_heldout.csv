@@ -1,5 +1,5 @@
 label,autonomous,loose_human,close_human,hijacked,insufficient_evidence
 autonomous,0,0,0,0,54
-loose_human,0,35,0,0,10
+loose_human,0,38,0,0,7
 close_human,0,0,45,0,0
-hijacked,0,0,0,0,54
+hijacked,0,0,0,9,45

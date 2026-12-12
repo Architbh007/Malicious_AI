@@ -178,6 +178,24 @@ class Pipeline:
         return out
 
 
+def outputs_to_arrays(outs, dets: list[str]) -> Arrays:
+    """One (trace, step) worth of DetectorOutputs -> single-row Arrays (for live scoring)."""
+    by = {o.detector: o for o in outs}
+    L = np.array([[[by[d].likelihoods[c] for c in LABELS] for d in dets]])
+    R = np.array([[by[d].reliability for d in dets]])
+    A = np.array([[by[d].abstain for d in dets]])
+    return Arrays(pd.DataFrame([{}]), dets, L, R, A)
+
+
+def posterior_for(pipe: "Pipeline", outs) -> tuple[dict[str, float], str, bool]:
+    """Calibrated posterior, decision (or insufficient_evidence) and conflict flag for one step."""
+    p, conflict = fuse_arrays(outputs_to_arrays(outs, pipe.dets), pipe.weights)
+    q = temperature(p, pipe.T)[0]
+    post = {c: float(v) for c, v in zip(LABELS, q)}
+    top = max(post, key=post.get)
+    return post, (top if post[top] >= pipe.tau else INSUFFICIENT), bool(conflict[0])
+
+
 def stack_features(arr: Arrays) -> np.ndarray:
     L = np.where(arr.A[:, :, None], 1 / len(LABELS), arr.L)
     return np.concatenate([np.log(np.maximum(L, 1e-6)).reshape(len(L), -1), arr.R * ~arr.A], axis=1)

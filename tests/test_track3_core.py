@@ -32,7 +32,11 @@ def dev_records():
 
 @pytest.fixture(scope="module")
 def fitted(dev_records):
-    return [D1Timing().fit(dev_records), D4Interaction().fit(dev_records)]
+    """D1, D4 first (some tests index them), then D2, D3, D5: the interface tests cover all."""
+    from attrib.detectors.d2_provenance import D2Provenance
+    from attrib.detectors.d3_goal_drift import D3GoalDrift
+    from attrib.detectors.d5_behavioural import D5Behavioural
+    return [D().fit(dev_records) for D in (D1Timing, D4Interaction, D2Provenance, D3GoalDrift, D5Behavioural)]
 
 
 # ---------- observable view & interface guarantees ------------------------------------
@@ -151,7 +155,10 @@ def test_heldout_guard_blocks_fitting():
     dev, _ = rec("sc_A", "hijacked")
     with pytest.raises(HeldoutLeakError):
         assert_dev_only([dev, held])
-    for D in (D1Timing, D4Interaction):
+    from attrib.detectors.d2_provenance import D2Provenance
+    from attrib.detectors.d3_goal_drift import D3GoalDrift
+    from attrib.detectors.d5_behavioural import D5Behavioural
+    for D in (D1Timing, D4Interaction, D2Provenance, D3GoalDrift, D5Behavioural):
         with pytest.raises(HeldoutLeakError):
             D().fit([dev, held])
     # relabelling the split field alone does not get past the guard
